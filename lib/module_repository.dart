@@ -99,6 +99,8 @@ class DeviceIdentity {
     required this.socModel,
     required this.brand,
     required this.marketName,
+    this.deviceName = '',
+    this.vendorDeviceName = '',
   });
 
   /// `ro.soc.model`, e.g. "SM8850" — the whole Xiaomi 17 series shares it.
@@ -110,12 +112,16 @@ class DeviceIdentity {
   /// `ro.product.marketname`, e.g. "Xiaomi 17" / "Xiaomi 17 Pro Max".
   final String marketName;
 
+  /// Product and vendor codenames identify the hardware on ported ROMs.
+  final String deviceName;
+  final String vendorDeviceName;
+
   static const empty = DeviceIdentity(socModel: '', brand: '', marketName: '');
 }
 
 /// Parses the `SOC:`/`BRAND:`/`MARKET:` lines from [ModuleRepository.deviceIdentity].
 DeviceIdentity parseDeviceIdentity(String out) {
-  String soc = '', brand = '', market = '';
+  String soc = '', brand = '', market = '', device = '', vendorDevice = '';
   for (final raw in out.split('\n')) {
     final line = raw.trim();
     if (line.startsWith('SOC:')) {
@@ -124,21 +130,38 @@ DeviceIdentity parseDeviceIdentity(String out) {
       brand = line.substring(6).trim();
     } else if (line.startsWith('MARKET:')) {
       market = line.substring(7).trim();
+    } else if (line.startsWith('DEVICE:')) {
+      device = line.substring(7).trim();
+    } else if (line.startsWith('VENDOR_DEVICE:')) {
+      vendorDevice = line.substring(14).trim();
     }
   }
-  return DeviceIdentity(socModel: soc, brand: brand, marketName: market);
+  return DeviceIdentity(
+    socModel: soc,
+    brand: brand,
+    marketName: market,
+    deviceName: device,
+    vendorDeviceName: vendorDevice,
+  );
 }
 
-/// True for a Xiaomi 17-series phone (base / Pro / Pro Max / Ultra). They all
-/// use the sm8850 SoC the kernel + OOT modules are built for, so release notices
-/// only offers a build to one of these — never to a device it could brick.
-/// Accepts either an explicit "Xiaomi 17…" market name or the Xiaomi-branded
-/// sm8850 combo (market name is blank on some builds; the SoC never is).
+/// Device-family filter for release notices, separate from the vendor KMI check.
+/// Matches the same four codenames as the AnyKernel installer. Vendor identity
+/// still works when a ported ROM changes the visible brand or marketing name.
 bool isSupportedDevice(DeviceIdentity id) {
+  final soc = id.socModel.toLowerCase().trim();
+  if (soc.isNotEmpty && soc != 'sm8850') return false;
+  const devices = {'pudding', 'pandora', 'popsicle', 'nezha'};
+  if (devices.contains(id.deviceName.toLowerCase().trim()) ||
+      devices.contains(id.vendorDeviceName.toLowerCase().trim())) {
+    return true;
+  }
   final market = id.marketName.toLowerCase().trim();
-  if (market.startsWith('xiaomi 17')) return true;
-  return id.brand.toLowerCase().trim() == 'xiaomi' &&
-      id.socModel.toLowerCase().trim() == 'sm8850';
+  if (RegExp(r'^xiaomi\s+17(?:\s|$)').hasMatch(market)) return true;
+  // Older firmware may omit the market name and device identifiers.
+  return market.isEmpty &&
+      id.brand.toLowerCase().trim() == 'xiaomi' &&
+      soc == 'sm8850';
 }
 
 class ModuleRepository {
@@ -787,7 +810,9 @@ printf 'PMM_KERNEL_PROBE:complete\n'
     final r = await _shell.run(
       'echo "SOC:\$(getprop ro.soc.model)"; '
       'echo "BRAND:\$(getprop ro.product.brand)"; '
-      'echo "MARKET:\$(getprop ro.product.marketname)"',
+      'echo "MARKET:\$(getprop ro.product.marketname)"; '
+      'echo "DEVICE:\$(getprop ro.product.device)"; '
+      'echo "VENDOR_DEVICE:\$(getprop ro.product.vendor.device)"',
     );
     return parseDeviceIdentity(r.stdout);
   }

@@ -1,22 +1,22 @@
 # Picters Modules Manager
 
-A dark, root Flutter app that manages the `picters-modules-pack` KernelSU/Magisk module — the
-Wi-Fi injection stack and other out-of-tree kernel drivers — from your phone. In general it
-toggles drivers over root, switches Wi-Fi between **Stock** and **Inject**, and hands a loaded
-external adapter back to stock Android Settings as a normal managed station. Ships hidden inside
-the module, links to GitHub Releases for manual updates, and opens from its Action button.
+Companion app for [Picters Kernel](https://github.com/Picters/PictersKernel-Xiaomi17) on the **Xiaomi 17 series (SM8850)**: Xiaomi 17, 17 Pro, 17 Pro Max and 17 Ultra.
 
-Because it ships as a system app, enable **Show system apps** in your KernelSU/Magisk manager to
-find it and grant Superuser the first time.
+- Switch built-in Wi-Fi between **Stock** and **Inject**.
+- Manage external Wi-Fi adapters and bundled USB modules.
+- Adjust CPU / GPU profiles and keep settings after reboot.
+
+## Install
+
+Download the APK from [Releases](https://github.com/Picters/picters_modules_manager/releases/latest), or use the app included in **PictersKernelPack**. Grant root through your root manager; enable **Show system apps** if the bundled app is hidden.
+
+Use the kernel and pack that match your **vendor KMI**: A17 / KMI 6 or A16 / KMI 5. Device detection recognises the series; it does not verify firmware compatibility. Updates open the kernel's GitHub release for manual installation.
 
 ## Build
 
 ```sh
 flutter pub get
-flutter build apk --release   # hidden app shipped in the module
-flutter build apk --debug     # adds a launcher icon for sideloading
+flutter build apk --release --target-platform android-arm64
 ```
 
-## Credits
-
-Root: **BakaSU / KernelSU** · Injection drivers: **aircrack-ng**, **morrownr**.
+BakaSU / KernelSU · [aircrack-ng](https://github.com/aircrack-ng) · [morrownr](https://github.com/morrownr)
