@@ -21,12 +21,12 @@ class OverviewScreen extends StatelessWidget {
     HapticFeedback.selectionClick();
     // Tapping Inject while the reboot fallback is armed just cancels it — the
     // device is still in Inject mode, so nothing needs to run.
-    if (target == WifiMode.inject && controller.lastSwitchNeedsReboot) {
+    if (target == WifiMode.inject &&
+        controller.lastSwitchNeedsReboot &&
+        !controller.stockDriverRestored) {
       controller.cancelStockReboot();
       return;
     }
-    // Both directions switch live in one tap now: Inject unloads the vendor
-    // stack, Stock reloads it (the cnss2/PCIe link survives, so no reboot).
     final err = await controller.setWifiMode(target);
     if (!context.mounted) return;
     if (err != null) {
@@ -50,18 +50,17 @@ class OverviewScreen extends StatelessWidget {
     }
   }
 
-  /// Shown when a live return to Stock failed: the injection stack is still up,
-  /// and only a reboot brings the built-in Wi-Fi back. Offers Reboot now, Later
-  /// (the hero card stays armed for reboot), or the raw dmesg via Details.
   Future<void> _showRebootNeededDialog(BuildContext context) async {
+    final androidOnly = controller.stockDriverRestored;
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         icon: const Icon(Icons.restart_alt),
-        title: const Text('Reboot needed'),
-        content: const Text(
-          "Stock Wi-Fi couldn't be restored without a restart. Injection stays "
-          'active until you reboot — reboot now to bring the built-in Wi-Fi back.',
+        title: Text(androidOnly ? 'Restart Android?' : 'Reboot needed'),
+        content: Text(
+          androidOnly
+              ? 'The stock driver is loaded. Restart Android to reconnect Wi-Fi. Open apps will close.'
+              : 'Stock Wi-Fi could not be restored. Reboot to reload the built-in driver.',
         ),
         actions: [
           if (controller.lastWifiSwitchDiagnostics != null)
@@ -87,7 +86,7 @@ class OverviewScreen extends StatelessWidget {
             child: FilledButton.icon(
               onPressed: () => Navigator.of(ctx).pop(true),
               icon: const Icon(Icons.restart_alt, size: 18),
-              label: const Text('Reboot'),
+              label: Text(androidOnly ? 'Restart Android' : 'Reboot'),
             ),
           ),
         ],
@@ -95,23 +94,11 @@ class OverviewScreen extends StatelessWidget {
     );
     if (proceed == true) {
       HapticFeedback.mediumImpact();
-      controller.rebootDevice();
-    }
-  }
-
-  Future<void> _reboot(BuildContext context) async {
-    final ok = await confirmAction(
-      context,
-      title: 'Reboot now?',
-      message:
-          'Stock Wi-Fi can only be restored by a full reboot. The device '
-          'will restart immediately.',
-      confirmLabel: 'Reboot',
-      destructive: true,
-    );
-    if (ok) {
-      HapticFeedback.mediumImpact();
-      controller.rebootDevice();
+      try {
+        await controller.restartForStockWifi();
+      } catch (e) {
+        if (context.mounted) showError(context, 'Restart failed: $e');
+      }
     }
   }
 
@@ -179,7 +166,8 @@ class OverviewScreen extends StatelessWidget {
               reconfiguring: controller.reconfiguring,
               canReconfigure: controller.adapterInterfaces.isNotEmpty,
               onSelect: (m) => _setWifi(context, m),
-              onReboot: () => _reboot(context),
+              onReboot: () => _showRebootNeededDialog(context),
+              androidOnly: controller.stockDriverRestored,
               onReconfigure: () => _reconfigure(context),
             ),
             const SizedBox(height: 14),
@@ -253,6 +241,7 @@ class _WifiHeroCard extends StatelessWidget {
   const _WifiHeroCard({
     required this.mode,
     required this.needsReboot,
+    required this.androidOnly,
     required this.busy,
     required this.reconfiguring,
     required this.canReconfigure,
@@ -263,6 +252,7 @@ class _WifiHeroCard extends StatelessWidget {
 
   final WifiMode mode;
   final bool needsReboot;
+  final bool androidOnly;
   final bool busy;
   final bool reconfiguring;
   final bool canReconfigure;
@@ -311,8 +301,8 @@ class _WifiHeroCard extends StatelessWidget {
     final (icon, baseTitle, subtitle) = needsReboot
         ? (
             Icons.restart_alt,
-            'Reboot needed',
-            'Tap Reboot again to restore stock Wi-Fi.',
+            androidOnly ? 'Restart Android' : 'Reboot needed',
+            'Finish restoring stock Wi-Fi.',
           )
         : switch (mode) {
             WifiMode.stock => (
@@ -391,6 +381,7 @@ class _WifiHeroCard extends StatelessWidget {
         _WifiSegmented(
           mode: mode,
           needsReboot: needsReboot,
+          androidOnly: androidOnly,
           busy: busy,
           onSelect: onSelect,
           onReboot: onReboot,
@@ -436,14 +427,11 @@ class _WifiHeroCard extends StatelessWidget {
 /// (both segments read as unselected). Custom (not [SegmentedButton]) so the
 /// selection glides across on a pill, matching the bottom bar's tablet.
 ///
-/// Returning to stock needs a cold reboot on this hardware, so instead of a
-/// separate reboot card the left segment arms in place: tapping Stock slides
-/// the tablet onto it and morphs its label/icon to Reboot; tapping it again
-/// fires [onReboot] (which confirms, then reboots); tapping Inject cancels.
 class _WifiSegmented extends StatelessWidget {
   const _WifiSegmented({
     required this.mode,
     required this.needsReboot,
+    required this.androidOnly,
     required this.busy,
     required this.onSelect,
     required this.onReboot,
@@ -451,6 +439,7 @@ class _WifiSegmented extends StatelessWidget {
 
   final WifiMode mode;
   final bool needsReboot;
+  final bool androidOnly;
 
   /// A switch is mid-flight — the whole toggle greys out and stops taking taps
   /// until it settles, so you can't fire a second switch over the first.
@@ -512,7 +501,9 @@ class _WifiSegmented extends StatelessWidget {
                 child: Row(
                   children: [
                     _WifiSeg(
-                      label: needsReboot ? 'Reboot' : 'Stock',
+                      label: needsReboot
+                          ? (androidOnly ? 'Restart' : 'Reboot')
+                          : 'Stock',
                       icon: needsReboot ? Icons.restart_alt : Icons.wifi,
                       selected:
                           needsReboot || (!isOff && mode == WifiMode.stock),

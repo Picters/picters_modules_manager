@@ -357,9 +357,9 @@ class AppController extends ChangeNotifier {
   /// "didn't work".
   String? lastWifiSwitchDiagnostics;
 
-  /// True once qca_cld3's PCIe link has dropped for good — only a reboot
-  /// brings it back, so the UI shows a persistent reboot prompt.
+  /// A Stock switch needs a confirmed recovery action.
   bool lastSwitchNeedsReboot = false;
+  bool stockDriverRestored = false;
 
   /// Set the instant a switch is requested and cleared when it settles, so
   /// the UI can flip the toggle immediately instead of waiting out the
@@ -374,6 +374,7 @@ class AppController extends ChangeNotifier {
     wifiBusy = true;
     optimisticWifiMode = target;
     lastSwitchNeedsReboot = false;
+    stockDriverRestored = false;
     notifyListeners();
     // Recorded before the command goes out: the HAL/wificond bounce takes tens
     // of seconds, which is ample time for a backgrounded app to be killed.
@@ -385,16 +386,19 @@ class AppController extends ChangeNotifier {
     String? error;
     try {
       if (target == WifiMode.stock) {
-        // Live return to stock — the cnss2/PCIe stack stayed up through Inject,
-        // so reloading the vendor Wi-Fi modules brings the built-in chip back
-        // without a reboot. If it can't, arm the reboot fallback.
         final result = await _repo.switchToStock(state.modules);
-        if (result.stdout.contains('OK_STOCK')) {
+        if (result.ok &&
+            result.stdout
+                .split('\n')
+                .any((line) => line.trim() == 'OK_STOCK')) {
           lastWifiSwitchDiagnostics = null;
         } else {
           lastWifiSwitchDiagnostics = _repo.dmesgTail(result);
           lastSwitchNeedsReboot = true;
-          error = 'Could not restore stock Wi-Fi live — reboot to finish.';
+          stockDriverRestored = result.stdout
+              .split('\n')
+              .any((line) => line.trim() == 'STOCK_FRAMEWORK_NOT_READY');
+          error = 'Android did not bring stock Wi-Fi online.';
         }
       } else {
         final result = await _repo.switchToInject(state.modules);
@@ -424,16 +428,13 @@ class AppController extends ChangeNotifier {
   void cancelStockReboot() {
     if (!lastSwitchNeedsReboot) return;
     lastSwitchNeedsReboot = false;
+    stockDriverRestored = false;
     notifyListeners();
   }
 
-  /// Fire-and-forget: the persistent root session dies along with the
-  /// device on reboot, so this never gets a real reply — that's expected.
-  Future<void> rebootDevice() async {
-    try {
-      await _repo.reboot();
-    } catch (_) {}
-  }
+  /// The app may close before the root command returns.
+  Future<void> restartForStockWifi() =>
+      stockDriverRestored ? _repo.restartAndroidForStockWifi() : _repo.reboot();
 
   /// Per-module failure state: module name → the message from its last failed
   /// toggle. Drives the tappable error icon on that row; tapping it fetches the

@@ -356,11 +356,8 @@ class ModuleRepository {
     return _shell.run(b.toString());
   }
 
-  /// Live return to stock Wi-Fi — no reboot. Switching to Inject only unloads
-  /// qca_cld3, leaving the cnss2/PCIe stack up, so re-inserting the vendor
-  /// cfg80211/mac80211/qca_cld3 retrains the link and the built-in chip comes
-  /// back. Restarts the HAL + wificond so Settings re-attaches. On failure it
-  /// restores our inject stack and appends a DMESG_TAIL for the reboot fallback.
+  /// Restore the vendor stack, then wait for Android to create a client.
+  /// A loaded driver and wlan0 alone do not prove the framework can use it.
   Future<ShellResult> switchToStock(List<ModuleInfo> modules) {
     final adapters = [
       for (final m in modules)
@@ -377,11 +374,13 @@ class ModuleRepository {
     for (final a in adapters) {
       b.writeln("rmmod '$a' 2>/dev/null");
     }
-    b.writeln('rmmod mac80211 2>/dev/null');
-    b.writeln('rmmod cfg80211 2>/dev/null');
-    b.writeln('insmod "\$V/cfg80211.ko" 2>/dev/null');
-    b.writeln('insmod "\$V/mac80211.ko" 2>/dev/null');
-    b.writeln('insmod "\$V/$_vendorWifi.ko" 2>&1');
+    b.writeln("if ! grep -q '^$_vendorWifi ' /proc/modules; then");
+    b.writeln('  rmmod mac80211 2>/dev/null');
+    b.writeln('  rmmod cfg80211 2>/dev/null');
+    b.writeln('  insmod "\$V/cfg80211.ko" 2>/dev/null');
+    b.writeln('  insmod "\$V/mac80211.ko" 2>/dev/null');
+    b.writeln('  insmod "\$V/$_vendorWifi.ko" 2>&1');
+    b.writeln('fi');
     b.writeln('sleep 3');
     b.writeln(
       'stop wificond 2>/dev/null || setprop ctl.stop wificond 2>/dev/null',
@@ -400,18 +399,30 @@ class ModuleRepository {
       'start wificond 2>/dev/null || setprop ctl.start wificond 2>/dev/null',
     );
     b.writeln('sleep 1');
-    b.writeln('svc wifi enable 2>/dev/null');
-    b.writeln('sleep 3');
-    b.writeln(
-      "if grep -q '^$_vendorWifi ' /proc/modules && [ -d /sys/class/net/wlan0 ]; then",
-    );
-    b.writeln('  echo OK_STOCK');
-    b.writeln('else');
-    // Live switch failed — put the injection stack back so Wi-Fi isn't left dead,
-    // then hand the reboot fallback the dmesg.
-    b.writeln("  rmmod $_vendorWifi 2>/dev/null");
-    b.writeln('  rmmod mac80211 2>/dev/null');
-    b.writeln('  rmmod cfg80211 2>/dev/null');
+    b.writeln("if grep -q '^$_vendorWifi ' /proc/modules; then");
+    b.writeln('  svc wifi enable 2>/dev/null');
+    b.writeln(r"""
+  i=0
+  while [ "$i" -lt 6 ]; do
+    status=$(timeout 3 cmd wifi status 2>/dev/null)
+    if [ -d /sys/class/net/wlan0 ] &&
+       printf '%s\n' "$status" | grep -q '^Wifi is enabled' &&
+       { printf '%s\n' "$status" | grep -Eq 'iface=wlan0 .*role=ROLE_CLIENT_PRIMARY|^Wifi is connected' ||
+         [ "$(getprop init.svc.wpa_supplicant)" = running ]; }; then
+      echo OK_STOCK
+      break
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+  if [ "$i" -eq 6 ]; then
+    echo STOCK_FRAMEWORK_NOT_READY
+    echo DMESG_TAIL:
+    logcat -d -t 1500 -s WifiNative Nl80211Proxy WifiSelfRecovery 2>/dev/null |
+      grep -iE 'error|failed|recovery' | tail -n 15
+  fi
+else
+""");
     b.writeln("  insmod '$kModulesDir/cfg80211.ko' 2>/dev/null");
     b.writeln("  insmod '$kModulesDir/mac80211.ko' 2>/dev/null");
     b.writeln('  echo DMESG_TAIL:');
@@ -425,6 +436,18 @@ class ModuleRepository {
   /// A hard reboot — the fallback when [switchToStock] can't restore stock live.
   Future<void> reboot() =>
       _shell.run('reboot', timeout: const Duration(seconds: 3));
+
+  /// Reset Android's cached nl80211 registration while keeping the kernel up.
+  /// Only called from the confirmed recovery action.
+  Future<void> restartAndroidForStockWifi() async {
+    final result = await _shell.run(r"""
+grep -q '^qca_cld3_peach_v2 ' /proc/modules &&
+  [ "$(getprop init.svc.zygote)" = running ] &&
+  svc wifi enable &&
+  setprop ctl.restart zygote
+""", timeout: const Duration(seconds: 8));
+    if (!result.ok) throw StateError(result.errorSummary);
+  }
 
   /// Hand a loaded adapter back to Settings as a managed station: bounce Wi-Fi,
   /// optionally reload the driver, restart wificond, re-enable (see inline why).
